@@ -1,0 +1,16 @@
+# ── Build artifacts ──────────────────────────────
+toolbox.exe
+*.exe
+*.o
+*.ll
+
+# ── Runtime files (winget scans, session logs, temp state) ──
+toolbox-log.txt
+ttb-*.txt
+ttb-*.json
+
+# ── Internal working notes (kept local, not published) ──
+plan.md
+skill.md
+TODO.md
+CLAUDE.md

@@ -1,0 +1,54 @@
+{
+  "apps": [
+    { "name": "Google Chrome",       "id": "Google.Chrome.EXE",              "cat": "Tarayıcı",    "pub": "Google",          "desc": "Hızlı, yaygın kullanılan web tarayıcısı.", "desc_en": "Fast, widely used web browser." },
+    { "name": "Microsoft Edge",       "id": "Microsoft.Edge",                 "cat": "Tarayıcı",    "pub": "Microsoft",       "desc": "Windows'un yerleşik Chromium tarayıcısı.", "desc_en": "Windows' built-in Chromium browser." },
+    { "name": "Zen Browser",          "id": "Zen-Team.Zen-Browser",           "cat": "Tarayıcı",    "pub": "Zen Team",        "desc": "Firefox tabanlı, sade ve odaklı tarayıcı.", "desc_en": "Minimal, focused Firefox-based browser." },
+
+    { "name": "Claude",               "id": "Anthropic.Claude",               "cat": "Yapay Zeka",  "pub": "Anthropic",       "desc": "Anthropic'in yapay zeka masaüstü uygulaması.", "desc_en": "Anthropic's AI desktop app." },
+    { "name": "Pinokio",              "id": "pinokiocomputer.pinokio",        "cat": "Yapay Zeka",  "pub": "Pinokio",         "desc": "Yapay zeka uygulamalarını tek tıkla kuran ortam.", "desc_en": "One-click installer environment for AI apps." },
+    { "name": "Copilot CLI",          "id": "GitHub.Copilot",                 "cat": "Yapay Zeka",  "pub": "GitHub",          "desc": "Terminalde GitHub Copilot yapay zeka asistanı.", "desc_en": "GitHub Copilot AI assistant in the terminal." },
+    { "name": "Antigravity IDE",      "id": "Google.AntigravityIDE",          "cat": "Yapay Zeka",  "pub": "Google",          "desc": "Google'ın yapay zeka destekli kod editörü.", "desc_en": "Google's AI-powered code editor." },
+
+    { "name": "Git",                  "id": "Git.Git",                        "cat": "Geliştirici", "pub": "Git",             "desc": "Dağıtık sürüm kontrol sistemi.", "desc_en": "Distributed version control system." },
+    { "name": "GitHub CLI",           "id": "GitHub.cli",                     "cat": "Geliştirici", "pub": "GitHub",          "desc": "GitHub'ı terminalden yöneten komut satırı aracı.", "desc_en": "Command-line tool for GitHub." },
+    { "name": "Go",                   "id": "GoLang.Go",                      "cat": "Geliştirici", "pub": "Google",          "desc": "Hızlı, derlenen sistem programlama dili.", "desc_en": "Fast, compiled systems programming language." },
+    { "name": "Python Install Mgr",   "id": "Python.PythonInstallManager",    "cat": "Geliştirici", "pub": "Python",          "desc": "Python sürümlerini yöneten kurulum aracı.", "desc_en": "Tool that manages Python versions." },
+    { "name": "Miniconda3",           "id": "Anaconda.Miniconda3",            "cat": "Geliştirici", "pub": "Anaconda",        "desc": "Minimal Python / conda paket ortamı.", "desc_en": "Minimal Python / conda package environment." },
+    { "name": "Java 8 Runtime",       "id": "Oracle.JavaRuntimeEnvironment",  "cat": "Geliştirici", "pub": "Oracle",          "desc": "Java uygulamaları için çalışma ortamı.", "desc_en": "Runtime environment for Java apps." },
+    { "name": "Docker Desktop",       "id": "Docker.DockerDesktop",           "cat": "Geliştirici", "pub": "Docker",          "desc": "Konteyner tabanlı geliştirme platformu.", "desc_en": "Container-based development platform." },
+    { "name": "MSYS2",                "id": "MSYS2.MSYS2",                     "cat": "Geliştirici", "pub": "MSYS2",           "desc": "Windows'ta Unix benzeri geliştirme ortamı.", "desc_en": "Unix-like development environment on Windows." },
+    { "name": "WSL",                  "id": "Microsoft.WSL",                  "cat": "Geliştirici", "pub": "Microsoft",       "desc": "Windows üzerinde Linux alt sistemi.", "desc_en": "Linux subsystem on Windows." },
+    { "name": "Windows Terminal",     "id": "Microsoft.WindowsTerminal",      "cat": "Geliştirici", "pub": "Microsoft",       "desc": "Modern, sekmeli terminal uygulaması.", "desc_en": "Modern, tabbed terminal app." },
+    { "name": "PowerShell",           "id": "Microsoft.PowerShell",           "cat": "Geliştirici", "pub": "Microsoft",       "desc": "Güçlü, nesne tabanlı komut kabuğu.", "desc_en": "Powerful, object-based command shell." },
+    { "name": "Unity Hub",            "id": "Unity.UnityHub",                 "cat": "Geliştirici", "pub": "Unity",           "desc": "Unity oyun/uygulama motoru yöneticisi.", "desc_en": "Manager for the Unity game/app engine." },
+    { "name": "jq",                   "id": "jqlang.jq",                      "cat": "Geliştirici", "pub": "jqlang",          "desc": "Komut satırı JSON işleyici.", "desc_en": "Command-line JSON processor." },
+
+    { "name": "Blender",              "id": "BlenderFoundation.Blender",      "cat": "Medya",       "pub": "Blender Foundation","desc": "Açık kaynaklı 3B modelleme ve animasyon.", "desc_en": "Open-source 3D modeling and animation." },
+    { "name": "HandBrake",            "id": "HandBrake.HandBrake",            "cat": "Medya",       "pub": "HandBrake",       "desc": "Video dönüştürücü ve sıkıştırıcı.", "desc_en": "Video transcoder and compressor." },
+    { "name": "FFmpeg",               "id": "Gyan.FFmpeg",                    "cat": "Medya",       "pub": "Gyan",            "desc": "Ses/video işleme komut satırı araçları.", "desc_en": "Command-line audio/video processing tools." },
+
+    { "name": "Discord",              "id": "Discord.Discord",                "cat": "İletişim",    "pub": "Discord",         "desc": "Sesli, görüntülü ve metin sohbeti.", "desc_en": "Voice, video and text chat." },
+    { "name": "Microsoft Teams",      "id": "Microsoft.Teams",                "cat": "İletişim",    "pub": "Microsoft",       "desc": "Ekip iletişimi ve toplantı uygulaması.", "desc_en": "Team communication and meetings app." },
+
+    { "name": "Steam",                "id": "Valve.Steam",                    "cat": "Oyun",        "pub": "Valve",           "desc": "En büyük PC oyun mağazası ve platformu.", "desc_en": "The largest PC game store and platform." },
+    { "name": "Epic Games Launcher",  "id": "EpicGames.EpicGamesLauncher",    "cat": "Oyun",        "pub": "Epic Games",      "desc": "Epic Games oyun mağazası ve başlatıcısı.", "desc_en": "Epic Games store and launcher." },
+    { "name": "EA app",               "id": "ElectronicArts.EADesktop",       "cat": "Oyun",        "pub": "Electronic Arts", "desc": "EA oyunları için başlatıcı ve mağaza.", "desc_en": "Launcher and store for EA games." },
+    { "name": "Ubisoft Connect",      "id": "Ubisoft.Connect",                "cat": "Oyun",        "pub": "Ubisoft",         "desc": "Ubisoft oyun başlatıcısı ve mağazası.", "desc_en": "Ubisoft game launcher and store." },
+    { "name": "Paradox Launcher",     "id": "ParadoxInteractive.ParadoxLauncher","cat": "Oyun",     "pub": "Paradox",         "desc": "Paradox oyunları için başlatıcı.", "desc_en": "Launcher for Paradox games." },
+
+    { "name": "7-Zip",                "id": "7zip.7zip",                      "cat": "Araç",        "pub": "Igor Pavlov",     "desc": "Yüksek sıkıştırmalı dosya arşivleyici.", "desc_en": "High-ratio file archiver." },
+    { "name": "Internet Download Mgr","id": "Tonec.InternetDownloadManager",  "cat": "Araç",        "pub": "Tonec",           "desc": "Hızlandırılmış indirme yöneticisi.", "desc_en": "Accelerated download manager." },
+    { "name": "Obsidian",             "id": "Obsidian.Obsidian",              "cat": "Araç",        "pub": "Obsidian",        "desc": "Markdown tabanlı bilgi ve not uygulaması.", "desc_en": "Markdown-based knowledge and note app." },
+    { "name": "OneDrive",             "id": "Microsoft.OneDrive",             "cat": "Araç",        "pub": "Microsoft",       "desc": "Microsoft bulut depolama ve senkronizasyon.", "desc_en": "Microsoft cloud storage and sync." },
+    { "name": "HWMonitor",            "id": "CPUID.HWMonitor",                "cat": "Araç",        "pub": "CPUID",           "desc": "Donanım sıcaklık ve voltaj izleyici.", "desc_en": "Hardware temperature and voltage monitor." },
+    { "name": "RivaTuner (RTSS)",     "id": "Guru3D.RTSS",                    "cat": "Araç",        "pub": "Guru3D",          "desc": "Oyun içi FPS ve donanım overlay'i.", "desc_en": "In-game FPS and hardware overlay." },
+    { "name": "AudioRelay",           "id": "AsaphaHalifa.AudioRelay",        "cat": "Araç",        "pub": "Asapha Halifa",   "desc": "Telefonu hoparlör/mikrofon yapan araç.", "desc_en": "Turns your phone into a speaker/mic." }
+  ],
+  "presets": [
+    { "name": "Temel",       "ids": ["Google.Chrome.EXE", "7zip.7zip", "Discord.Discord", "Obsidian.Obsidian", "Microsoft.OneDrive"] },
+    { "name": "Geliştirici", "ids": ["Git.Git", "GitHub.cli", "Docker.DockerDesktop", "Python.PythonInstallManager", "Microsoft.WindowsTerminal", "Microsoft.PowerShell", "MSYS2.MSYS2", "Microsoft.WSL", "GoLang.Go"] },
+    { "name": "Yapay Zeka",  "ids": ["Anthropic.Claude", "pinokiocomputer.pinokio", "GitHub.Copilot", "Google.AntigravityIDE"] },
+    { "name": "Medya",       "ids": ["BlenderFoundation.Blender", "HandBrake.HandBrake", "Gyan.FFmpeg"] },
+    { "name": "Oyun",        "ids": ["Valve.Steam", "EpicGames.EpicGamesLauncher", "ElectronicArts.EADesktop", "Ubisoft.Connect", "ParadoxInteractive.ParadoxLauncher"] }
+  ]
+}

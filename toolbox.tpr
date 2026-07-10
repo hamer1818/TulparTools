@@ -1,0 +1,1243 @@
+// ================================================================
+//  Tulpar Tools — winget tabanlı modern uygulama mağazası (TUI)
+//  Master-detail + canlı arama + winget arama + kurulu tespiti + i18n.
+//  Sistem dili Türkçe ise tam Türkçe; değilse tam İngilizce.
+//  Ham ANSI escape YOK — temiz builtin'lerle (screen_*, style, fit_width).
+//  Katalog: apps.json (yanında olmalı).
+//  Gerektirir: TulparLang v3.10.0+ (sys_lang dahil)
+// ================================================================
+
+str WINGET  = "winget.exe";
+str CATALOG = "apps.json";
+str LOGFILE = "toolbox-log.txt";
+str INSTFILE = "ttb-installed.json";
+str WSEARCHFILE = "ttb-search.txt";
+str UPGFILE = "ttb-upgrade.txt";
+str LISTFILE = "ttb-list.txt";
+str SHOWFILE = "ttb-show.txt";
+str JOBDONE = "ttb-job-done.txt";   // worker→main bitiş sinyali (rc)
+str JOBLOG  = "ttb-job-cur.txt";    // çalışan winget'in canlı çıktısı
+
+// --- Dil ---
+bool langTR = false;
+if (sys_lang() == "tr") { langTR = true; }
+
+// --- Katalog yükle ---
+str raw = "{\"apps\":[],\"presets\":[]}";
+if (file_exists(CATALOG)) {
+  raw = read_file(CATALOG);
+}
+json catalog = fromJson(raw);
+json apps    = catalog["apps"];
+json presets = catalog["presets"];
+
+// --- Durum ---
+json sel = [];
+int _b = 0;
+while (_b < length(apps)) {
+  push(sel, false);
+  _b = _b + 1;
+}
+int cursor  = 0;
+int scroll  = 0;
+str query   = "";
+bool editing = false;
+bool wmode  = false;
+str wquery  = "";
+
+// Detay (winget show) cache — 'd' ile lazy çekilir. Parallel diziler (json-obje
+// yazma riskinden kaçınmak için katalogla aynı desende).
+json showIds  = [];
+json showVer  = [];
+json showHome = [];
+
+// Arka plan işi (winget) için worker'a geçilen komut — cross-thread global
+// (main yazar → thread_create bariyeri → worker okur). Aynı anda tek iş.
+str g_jobCmd = "";
+
+// --- Kurulu uygulamaları tara (winget export) ---
+if (langTR) {
+  print("Kurulu uygulamalar taranıyor...");
+} else {
+  print("Scanning installed apps...");
+}
+int _rc = sys_run(WINGET + " export -o " + INSTFILE + " --accept-source-agreements --disable-interactivity");
+
+json installedIds = [];
+if (file_exists(INSTFILE)) {
+  json exp = fromJson(read_file(INSTFILE));
+  json srcs = exp["Sources"];
+  int si = 0;
+  while (si < length(srcs)) {
+    json pkgs = srcs[si]["Packages"];
+    int pi = 0;
+    while (pi < length(pkgs)) {
+      push(installedIds, lower(toString(pkgs[pi]["PackageIdentifier"])));
+      pi = pi + 1;
+    }
+    si = si + 1;
+  }
+}
+
+json isInstalled = [];
+int _ci = 0;
+while (_ci < length(apps)) {
+  str aid = lower(toString(apps[_ci]["id"]));
+  bool found = false;
+  int m = 0;
+  while (m < length(installedIds)) {
+    if (toString(installedIds[m]) == aid) { found = true; }
+    m = m + 1;
+  }
+  push(isInstalled, found);
+  _ci = _ci + 1;
+}
+
+// --- Yerelleştirme yardımcıları ---
+func loc(str tr, str en): str {
+  if (langTR) { return tr; }
+  return en;
+}
+
+func catLabel(str c): str {
+  if (langTR) { return c; }
+  if (c == "Tarayıcı")    { return "Browsers"; }
+  if (c == "Yapay Zeka")  { return "AI"; }
+  if (c == "Geliştirici") { return "Developer"; }
+  if (c == "Medya")       { return "Media"; }
+  if (c == "İletişim")    { return "Communication"; }
+  if (c == "Oyun")        { return "Games"; }
+  if (c == "Araç")        { return "Tools"; }
+  if (c == "Temel")       { return "Essentials"; }
+  return c;
+}
+
+// Kategori ikonu (emoji). display_width emoji'yi 2 sayar, fit_width farkında —
+// hizalama bozulmaz. Bilinmeyen/winget aramalarına genel paket ikonu.
+func catIcon(str c): str {
+  if (c == "Tarayıcı")    { return "🌐"; }
+  if (c == "Yapay Zeka")  { return "🤖"; }
+  if (c == "Geliştirici") { return "💻"; }
+  if (c == "Medya")       { return "🎬"; }
+  if (c == "İletişim")    { return "💬"; }
+  if (c == "Oyun")        { return "🎮"; }
+  if (c == "Araç")        { return "🔧"; }
+  if (c == "Temel")       { return "⭐"; }
+  return "📦";
+}
+
+func appDesc(int ai): str {
+  if (langTR) { return toString(apps[ai]["desc"]); }
+  str de = toString(apps[ai]["desc_en"]);
+  if (de == "") { return toString(apps[ai]["desc"]); }
+  if (de == "null") { return toString(apps[ai]["desc"]); }
+  return de;
+}
+
+// --- Genel yardımcılar ---
+func spaces(int n): str {
+  str o = "";
+  int i = 0;
+  while (i < n) { o = o + " "; i = i + 1; }
+  return o;
+}
+
+func repeat(str s, int n): str {
+  str o = "";
+  int i = 0;
+  while (i < n) { o = o + s; i = i + 1; }
+  return o;
+}
+
+// Sondaki tam UTF-8 kod-noktasını sil. length/substring byte-tabanlı olduğundan
+// düz "son byte'ı at" çok-byte'lı Türkçe karakteri (ı ş ç ğ ö ü) bozar; burada
+// sondaki devam byte'larını (0x80-0xBF) geri sayıp lead byte'a kadar hepsini
+// atarız. ord() ile mümkün (v3.10.0).
+func delLastCP(str s): str {
+  int n = length(s);
+  if (n == 0) { return s; }
+  int end = n - 1;
+  while (end > 0) {
+    int b = ord(s, end);
+    if (b >= 128 && b <= 191) { end = end - 1; }  // devam byte'ı → geri git
+    else { break; }                                // lead/ASCII byte → dur
+  }
+  return substring(s, 0, end);
+}
+
+func countSelected(): int {
+  int c = 0;
+  int i = 0;
+  while (i < length(apps)) {
+    if (sel[i]) { c = c + 1; }
+    i = i + 1;
+  }
+  return c;
+}
+
+func installedCount(): int {
+  int c = 0;
+  int i = 0;
+  while (i < length(apps)) {
+    if (isInstalled[i]) { c = c + 1; }
+    i = i + 1;
+  }
+  return c;
+}
+
+func matchesQuery(int i): bool {
+  if (query == "") { return true; }
+  str q = lower(query);
+  if (contains(lower(toString(apps[i]["name"])), q)) { return true; }
+  if (contains(lower(toString(apps[i]["id"])), q)) { return true; }
+  return false;
+}
+
+func computeView(): json {
+  json v = [];
+  int i = 0;
+  while (i < length(apps)) {
+    if (wmode) {
+      if (toString(apps[i]["cat"]) == "Winget: " + wquery) { push(v, i); }
+    } else {
+      if (matchesQuery(i)) { push(v, i); }
+    }
+    i = i + 1;
+  }
+  return v;
+}
+
+func selectAllView(bool value) {
+  json v = computeView();
+  int i = 0;
+  while (i < length(v)) {
+    int ai = toInt(v[i]);
+    if (value) {
+      if (isInstalled[ai]) { } else { sel[ai] = true; }
+    } else {
+      sel[ai] = false;
+    }
+    i = i + 1;
+  }
+}
+
+// --- Winget arama yardımcıları ---
+func columnStarts(str header): json {
+  json starts = [];
+  push(starts, 0);
+  int n = length(header);
+  int j = 2;
+  while (j < n) {
+    str c0 = substring(header, j, j + 1);
+    str cm1 = substring(header, j - 1, j);
+    str cm2 = substring(header, j - 2, j - 1);
+    if (c0 != " ") {
+      if (cm1 == " ") {
+        if (cm2 == " ") { push(starts, j); }
+      }
+    }
+    j = j + 1;
+  }
+  return starts;
+}
+
+func firstToken(str s): str {
+  json parts = split(trim(s), " ");
+  int i = 0;
+  while (i < length(parts)) {
+    str p = trim(toString(parts[i]));
+    if (p != "") { return p; }
+    i = i + 1;
+  }
+  return "";
+}
+
+func idInApps(str id): bool {
+  int i = 0;
+  while (i < length(apps)) {
+    if (toString(apps[i]["id"]) == id) { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+func isIdInstalled(str id): bool {
+  str lid = lower(id);
+  int i = 0;
+  while (i < length(installedIds)) {
+    if (toString(installedIds[i]) == lid) { return true; }
+    i = i + 1;
+  }
+  return false;
+}
+
+func wingetSearch(str q) {
+  if (q == "") { return; }
+  str qs = replace(q, "\"", "");
+  sys_run(WINGET + " search \"" + qs + "\" --accept-source-agreements --disable-interactivity > " + WSEARCHFILE + " 2>&1");
+  str dsc = loc("winget deposundan kurulabilir paket.", "Installable package from the winget repository.");
+  if (file_exists(WSEARCHFILE)) {
+    str out = replace(read_file(WSEARCHFILE), "\r", "");
+    json lines = split(out, "\n");
+    int sepIdx = -1;
+    int a = 0;
+    while (a < length(lines)) {
+      if (sepIdx < 0) {
+        if (contains(toString(lines[a]), "----")) { sepIdx = a; }
+      }
+      a = a + 1;
+    }
+    if (sepIdx > 0) {
+      json cs = columnStarts(toString(lines[sepIdx - 1]));
+      if (length(cs) >= 3) {
+        int idStart = toInt(cs[1]);
+        int verStart = toInt(cs[2]);
+        int r = sepIdx + 1;
+        int added = 0;
+        while (r < length(lines)) {
+          str ln = toString(lines[r]);
+          if (length(ln) > idStart) {
+            if (added < 40) {
+              str nm = trim(substring(ln, 0, idStart));
+              str id = firstToken(substring(ln, idStart, verStart));
+              if (id != "") {
+                if (idInApps(id)) {
+                  // zaten var
+                } else {
+                  str nmS = replace(replace(nm, "\\", " "), "\"", "'");
+                  str js = "{\"name\":\"" + nmS + "\",\"id\":\"" + id + "\",\"cat\":\"Winget: " + q + "\",\"pub\":\"winget\",\"desc\":\"" + dsc + "\",\"desc_en\":\"" + dsc + "\"}";
+                  json obj = fromJson(js);
+                  push(apps, obj);
+                  push(sel, false);
+                  if (isIdInstalled(id)) { push(isInstalled, true); } else { push(isInstalled, false); }
+                  added = added + 1;
+                }
+              }
+            }
+          }
+          r = r + 1;
+        }
+      }
+    }
+  }
+  wquery = q;
+  wmode = true;
+}
+
+// Sağ panel: detay kartı.
+// --- Detay (winget show) yardımcıları ---
+// Ortalanmış tam-ekran "çalışıyor" karesi. sys_run bloklayıcı olduğundan gerçek
+// (animasyonlu) spinner thread gerektirir; bu, winget beklerken tutarlı ve
+// titremesiz tek kare (eski içerik kalmaz).
+func busy(str msg) {
+  int W = term_width();
+  int H = term_height();
+  if (W < 30) { W = 30; }
+  if (H < 6)  { H = 6; }
+  str f = fit_width(style(" ⚡ Tulpar Tools", "bold white on-blue"), W) + "\n";
+  int mid = H / 2;
+  int r = 1;
+  while (r < H - 1) {
+    if (r == mid) {
+      f = f + fit_width(style("   ⏳ " + msg, "bold yellow"), W) + "\n";
+    } else {
+      f = f + fit_width("", W) + "\n";
+    }
+    r = r + 1;
+  }
+  f = f + fit_width("", W);
+  screen_render(f);
+}
+
+func showIndex(str id): int {
+  int i = 0;
+  while (i < length(showIds)) {
+    if (toString(showIds[i]) == id) { return i; }
+    i = i + 1;
+  }
+  return -1;
+}
+
+// winget show ile sürüm + site çek ve cache'e ekle. Locale-bağımsız sezgi:
+// değeri rakamla başlayan ilk "etiket: değer" satırı = sürüm; http ile
+// başlayan = site. Etiket metnine (dile bağlı) güvenmez.
+func fetchShow(str id) {
+  if (showIndex(id) >= 0) { return; }
+  sys_run(WINGET + " show --id " + id + " -e --accept-source-agreements --disable-interactivity > " + SHOWFILE + " 2>&1");
+  str ver = "";
+  str home = "";
+  if (file_exists(SHOWFILE)) {
+    str out = replace(read_file(SHOWFILE), "\r", "");
+    json lines = split(out, "\n");
+    int i = 0;
+    while (i < length(lines)) {
+      str ln = toString(lines[i]);
+      int ci = indexOf(ln, ":");
+      if (ci > 0) {
+        str val = trim(substring(ln, ci + 1, length(ln)));
+        if (val != "") {
+          if (ver == "") {
+            int b0 = ord(val, 0);
+            if (b0 >= 48 && b0 <= 57) { ver = val; }   // rakamla başlıyor
+          }
+          if (home == "") {
+            if (startsWith(val, "http")) { home = val; }
+          }
+        }
+      }
+      i = i + 1;
+    }
+  }
+  push(showIds, id);
+  push(showVer, ver);
+  push(showHome, home);
+}
+
+func detailLines(int ai, int Rw): json {
+  json d = [];
+  push(d, style(toString(apps[ai]["name"]), "bold cyan"));
+  push(d, style(repeat("─", Rw), "gray"));
+  push(d, style(loc("Yayıncı ", "Publisher") + "  ", "gray") + toString(apps[ai]["pub"]));
+  push(d, style(loc("Kategori", "Category ") + "  ", "gray") + catIcon(toString(apps[ai]["cat"])) + " " + catLabel(toString(apps[ai]["cat"])));
+  push(d, style(loc("Paket   ", "Package  ") + "  ", "gray") + style(toString(apps[ai]["id"]), "dim"));
+  str did = toString(apps[ai]["id"]);
+  int dci = showIndex(did);
+  if (dci >= 0) {
+    str dv = toString(showVer[dci]);
+    str dh = toString(showHome[dci]);
+    if (dv != "") { push(d, style(loc("Sürüm   ", "Version  ") + "  ", "gray") + style(dv, "green")); }
+    if (dh != "") { push(d, style(loc("Site    ", "Website  ") + "  ", "gray") + style(dh, "dim")); }
+    if (dv == "") { if (dh == "") { push(d, style(loc("(detay bulunamadı)", "(no details found)"), "dim")); } }
+  } else {
+    push(d, style(loc("d  detay çek (sürüm/site)", "d  fetch details (version/site)"), "dim"));
+  }
+  push(d, "");
+  push(d, appDesc(ai));
+  push(d, "");
+  if (isInstalled[ai]) {
+    push(d, style(loc("✓ Bu uygulama zaten kurulu", "✓ Already installed"), "bold green"));
+    push(d, style(loc("Kuruluma eklenemez.", "Can't be added to install."), "gray"));
+  } else {
+    if (sel[ai]) {
+      push(d, style(loc("◉ Kurulum listesinde", "◉ In install list"), "green"));
+    } else {
+      push(d, style(loc("○ Henüz eklenmedi", "○ Not added yet"), "gray"));
+    }
+    push(d, "");
+    push(d, style(loc("␣ ekle / çıkar", "␣ add / remove"), "dim"));
+    push(d, style(loc("⏎ seçilenleri kur", "⏎ install selected"), "dim"));
+  }
+  return d;
+}
+
+func keyHint(str k, str label): str {
+  return style(k, "bold cyan") + " " + style(label, "gray") + "   ";
+}
+
+// --- Ana ekran çizimi ---
+func draw() {
+  int W = term_width();
+  int H = term_height();
+  if (W < 30) { W = 30; }
+  if (H < 8)  { H = 8; }
+
+  bool two = W >= 74;
+  int Lw = W - 2;
+  int Rw = 0;
+  if (two) {
+    Lw = 32;
+    Rw = W - Lw - 5;
+  }
+
+  int bodyH = H - 4;
+  if (bodyH < 3) { bodyH = 3; }
+
+  json view = computeView();
+  int nv = length(view);
+  if (cursor >= nv) { cursor = nv - 1; }
+  if (cursor < 0)   { cursor = 0; }
+
+  json drKind = [];
+  json drApp  = [];
+  json drCat  = [];
+  int curRow = 0;
+  str prevCat = "";
+  int vi = 0;
+  while (vi < nv) {
+    int ai = toInt(view[vi]);
+    str cat = toString(apps[ai]["cat"]);
+    if (cat != prevCat) {
+      push(drKind, 0); push(drApp, -1); push(drCat, cat);
+      prevCat = cat;
+    }
+    push(drKind, 1); push(drApp, ai); push(drCat, "");
+    if (vi == cursor) { curRow = length(drKind) - 1; }
+    vi = vi + 1;
+  }
+  int nRows = length(drKind);
+
+  if (curRow < scroll) { scroll = curRow; }
+  if (curRow >= scroll + bodyH) { scroll = curRow - bodyH + 1; }
+  if (scroll < 0) { scroll = 0; }
+
+  int curApp = -1;
+  if (nv > 0) { curApp = toInt(view[cursor]); }
+
+  json dl = [];
+  if (two) {
+    if (curApp >= 0) { dl = detailLines(curApp, Rw); }
+  }
+
+  str VBAR = style("│", "gray");
+
+  // ---- Başlık çubuğu ----
+  str countTxt = toString(countSelected()) + loc(" seçili · ", " selected · ") + toString(installedCount()) + loc(" kurulu ", " installed ");
+  str titleTxt = " ⚡ Tulpar Tools   " + loc("winget mağazası", "winget store");
+  str barPlain = fit_width(titleTxt, W - display_width(countTxt)) + countTxt;
+  str f = fit_width(style(barPlain, "bold white on-blue"), W) + "\n";
+
+  // ---- Arama satırı ----
+  if (editing) {
+    str hint = "";
+    if (nv == 0) {
+      if (query != "") { hint = loc("     ⏎ winget deposunda ara", "     ⏎ search the winget repository"); }
+    }
+    f = f + fit_width(style(loc(" Ara: ", " Search: ") + query + "▏" + hint, "bold yellow"), W) + "\n";
+  } else if (wmode) {
+    f = f + fit_width(style(" Winget: " + wquery + "   (" + toString(nv) + loc(" sonuç · esc geri)", " results · esc back)"), "bold yellow"), W) + "\n";
+  } else if (query != "") {
+    f = f + fit_width(style(loc(" Ara: ", " Search: ") + query + "   (" + toString(nv) + loc(" sonuç · / düzenle · esc temizle)", " results · / edit · esc clear)"), "yellow"), W) + "\n";
+  } else {
+    f = f + fit_width("", W) + "\n";
+  }
+
+  // ---- Gövde ----
+  int r = 0;
+  while (r < bodyH) {
+    int rr = scroll + r;
+    str leftCell = "";
+    if (rr < nRows) {
+      int kind = toInt(drKind[rr]);
+      if (kind == 0) {
+        str catTxt = catIcon(toString(drCat[rr])) + " " + catLabel(toString(drCat[rr]));
+        leftCell = fit_width(style(catTxt, "bold magenta"), Lw);
+      } else {
+        int aidx = toInt(drApp[rr]);
+        str nm = toString(apps[aidx]["name"]);
+        bool inst = false;
+        if (isInstalled[aidx]) { inst = true; }
+        bool seld = false;
+        if (sel[aidx]) { seld = true; }
+
+        if (rr == curRow) {
+          str markC = "○";
+          if (seld) { markC = "◉"; }
+          if (inst) { markC = "✓"; }
+          str inner = "▸ " + markC + "  " + nm;
+          if (inst) { inner = inner + loc("  (kurulu)", "  (installed)"); }
+          leftCell = style(fit_width(inner, Lw), "invert");
+        } else {
+          str mark = style("○", "gray");
+          if (seld) { mark = style("◉", "green"); }
+          if (inst) { mark = style("✓", "green"); }
+          str nmv = nm;
+          if (inst) { nmv = style(nm, "dim"); }
+          leftCell = fit_width("  " + mark + "  " + nmv, Lw);
+        }
+      }
+    } else {
+      leftCell = spaces(Lw);
+    }
+
+    str line = " " + leftCell;
+    if (two) {
+      str rc = "";
+      if (r < length(dl)) { rc = toString(dl[r]); }
+      line = line + " " + VBAR + " " + fit_width(rc, Rw);
+    }
+    f = f + fit_width(line, W) + "\n";
+    r = r + 1;
+  }
+
+  // ---- Altbilgi ----
+  f = f + fit_width(style(repeat("─", W), "gray"), W) + "\n";
+  str help = "";
+  if (editing) {
+    help = keyHint(loc("yaz", "type"), loc("filtrele", "filter")) + keyHint("↑↓", loc("gez", "move")) + keyHint("⏎", loc("onayla", "confirm")) + keyHint("esc", loc("temizle", "clear"));
+  } else {
+    help = keyHint("↑↓", loc("gez", "move")) + keyHint("␣", loc("seç", "select")) + keyHint("⏎", loc("kur", "install"))
+         + keyHint("/", loc("ara", "search")) + keyHint("a", loc("tümü", "all")) + keyHint("p", "preset") + keyHint("u", loc("güncelle", "updates")) + keyHint("i", loc("kurulu", "installed")) + keyHint("q", loc("çık", "quit"));
+  }
+  f = f + fit_width(" " + help, W);
+
+  screen_render(f);
+}
+
+// --- Preset alt-ekranı ---
+func presetMenu() {
+  int pc = 0;
+  str loop = "yes";
+  while (loop == "yes") {
+    int W = term_width();
+    int H = term_height();
+    if (W < 30) { W = 30; }
+    if (H < 8)  { H = 8; }
+
+    str f = fit_width(style(loc(" ◆ Hazır Paketler ", " ◆ Presets "), "bold white on-blue"), W) + "\n";
+    f = f + fit_width("", W) + "\n";
+    int i = 0;
+    while (i < length(presets)) {
+      str nm = catLabel(toString(presets[i]["name"]));
+      str cnt = toString(length(presets[i]["ids"]));
+      str row = "";
+      if (i == pc) {
+        row = style(fit_width("  ▸ " + nm + "   (" + cnt + loc(" uygulama)", " apps)"), 40), "invert bold");
+      } else {
+        row = "    " + nm + style("   (" + cnt + loc(" uygulama)", " apps)"), "gray");
+      }
+      f = f + fit_width(row, W) + "\n";
+      i = i + 1;
+    }
+    int filled = 2 + length(presets);
+    while (filled < H - 2) { f = f + fit_width("", W) + "\n"; filled = filled + 1; }
+    f = f + fit_width(style(repeat("─", W), "gray"), W) + "\n";
+    f = f + fit_width(" " + keyHint("↑↓", loc("gez", "move")) + keyHint("⏎", loc("uygula", "apply")) + keyHint("esc", loc("geri", "back")) + style(loc("(kurulu olanlar atlanır)", "(installed ones skipped)"), "gray"), W);
+    screen_render(f);
+
+    str k = read_key();
+    if (k == "esc" || k == "q") {
+      loop = "no";
+    } else if (k == "up") {
+      if (pc > 0) { pc = pc - 1; }
+    } else if (k == "down") {
+      if (pc < length(presets) - 1) { pc = pc + 1; }
+    } else if (k == "enter" || k == "space") {
+      json ids = presets[pc]["ids"];
+      int a = 0;
+      while (a < length(ids)) {
+        str target = toString(ids[a]);
+        int b = 0;
+        while (b < length(apps)) {
+          if (toString(apps[b]["id"]) == target) {
+            if (isInstalled[b]) { } else { sel[b] = true; }
+          }
+          b = b + 1;
+        }
+        a = a + 1;
+      }
+      loop = "no";
+    }
+  }
+}
+
+// --- Kurulum ---
+// ===================== Arka plan işi + canlı animasyon =====================
+// winget'i bir worker thread'de çalıştırır (çıktı JOBLOG'a); ana thread bu
+// sürede read_key_timeout ile spinner+ilerleme çizer. Bitişi dosya-sinyaliyle
+// (JOBDONE, race'siz) öğrenir. Böylece sys_run bloklarken bile UI canlı kalır.
+
+// Worker: g_jobCmd'yi (global, thread_create bariyeri sonrası güvenli) çalıştır,
+// çıktıyı JOBLOG'a yönlendir, rc'yi JOBDONE'a yaz (son iş = tamam sinyali).
+func jobWorker(json arg) {
+  str rc = toString(sys_run(g_jobCmd + " > " + JOBLOG + " 2>&1"));
+  write_file(JOBDONE, rc);
+  return 0;
+}
+
+// Çalışan winget'in JOBLOG'undaki son boş-olmayan satır (canlı durum). winget
+// ilerleme çubuğu \r kullanır; \r'yi \n'e çevirip son anlamlı satırı alırız.
+func lastLogLine(): str {
+  if (file_exists(JOBLOG)) {
+    str flat = replace(replace(read_file(JOBLOG), "\r", "\n"), "\t", " ");
+    json parts = split(flat, "\n");
+    int i = length(parts) - 1;
+    while (i >= 0) {
+      str ln = trim(toString(parts[i]));
+      if (ln != "") { return ln; }
+      i = i - 1;
+    }
+  }
+  return "";
+}
+
+// Bir sonuç satırını çiz (OK:ad / FAIL:ad).
+func resultLine(str item): str {
+  if (startsWith(item, "OK:")) {
+    return "  " + style("✓", "green") + " " + substring(item, 3, length(item));
+  }
+  return "  " + style("✗", "red") + " " + substring(item, 5, length(item));
+}
+
+// Animasyonlu ilerleme karesi.
+func jobFrame(str title, str curName, int frame, int cur, int total, json results) {
+  int W = term_width();
+  int H = term_height();
+  if (W < 30) { W = 30; }
+  if (H < 10) { H = 10; }
+  json sp = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+  str glyph = toString(sp[frame - (frame / 10) * 10]);
+
+  str f = fit_width(style(" ⚡ Tulpar Tools — " + title, "bold white on-blue"), W) + "\n";
+  f = f + fit_width("", W) + "\n";
+
+  int barW = W - 16;
+  if (barW < 10) { barW = 10; }
+  int filled = 0;
+  if (total > 0) { filled = (cur * barW) / total; }
+  if (filled > barW) { filled = barW; }
+  str bar = "  " + style(repeat("█", filled), "green") + style(repeat("░", barW - filled), "gray") + "  " + toString(cur) + "/" + toString(total);
+  f = f + fit_width(bar, W) + "\n";
+  f = f + fit_width("", W) + "\n";
+
+  f = f + fit_width("  " + style(glyph, "bold cyan") + " " + style(curName, "bold"), W) + "\n";
+  str status = lastLogLine();
+  f = f + fit_width("     " + style(status, "dim"), W) + "\n";
+  f = f + fit_width("", W) + "\n";
+
+  int maxRes = H - 9;
+  if (maxRes < 1) { maxRes = 1; }
+  int startR = 0;
+  if (length(results) > maxRes) { startR = length(results) - maxRes; }
+  int ri = startR;
+  int rows = 0;
+  while (ri < length(results)) {
+    f = f + fit_width(resultLine(toString(results[ri])), W) + "\n";
+    rows = rows + 1;
+    ri = ri + 1;
+  }
+  while (rows < maxRes) { f = f + fit_width("", W) + "\n"; rows = rows + 1; }
+
+  f = f + fit_width(style(repeat("─", W), "gray"), W) + "\n";
+  f = f + fit_width(" " + style(loc("Lütfen bekleyin — winget çalışıyor...", "Please wait — winget is running..."), "gray"), W);
+  screen_render(f);
+}
+
+// Bir winget komutunu thread'de çalıştır, animasyonlu bekle, rc döndür.
+func runJob(str cmd, str title, str curName, int cur, int total, json results): int {
+  g_jobCmd = cmd;
+  write_file(JOBDONE, "");   // stale sinyali temizle (delete yok → boşalt)
+  int t = thread_create(jobWorker, 0);
+  int frame = 0;
+  str rcs = "";
+  str dn = "no";
+  while (dn == "no") {
+    jobFrame(title, curName, frame, cur, total, results);
+    read_key_timeout(120);   // ~120ms tik (tuş yok sayılır)
+    frame = frame + 1;
+    if (file_exists(JOBDONE)) {
+      str cnt = trim(read_file(JOBDONE));
+      if (cnt != "") { rcs = cnt; dn = "yes"; }
+    }
+  }
+  thread_join(t);
+  if (rcs == "") { return -1; }
+  return toInt(rcs);
+}
+
+// Kapanış özet karesi (~1.8sn görünür).
+func jobSummary(str title, int ok, int fail, json results) {
+  int W = term_width();
+  int H = term_height();
+  if (W < 30) { W = 30; }
+  if (H < 8)  { H = 8; }
+  str f = fit_width(style(" ⚡ Tulpar Tools — " + title, "bold white on-blue"), W) + "\n";
+  f = f + fit_width("", W) + "\n";
+  int maxRes = H - 5;
+  if (maxRes < 1) { maxRes = 1; }
+  int startR = 0;
+  if (length(results) > maxRes) { startR = length(results) - maxRes; }
+  int ri = startR;
+  int rows = 0;
+  while (ri < length(results)) {
+    f = f + fit_width(resultLine(toString(results[ri])), W) + "\n";
+    rows = rows + 1;
+    ri = ri + 1;
+  }
+  while (rows < maxRes) { f = f + fit_width("", W) + "\n"; rows = rows + 1; }
+  f = f + fit_width(style(repeat("─", W), "gray"), W) + "\n";
+  f = f + fit_width(" " + style(loc("Bitti — ", "Done — "), "bold") + style(toString(ok) + loc(" başarılı", " ok"), "green") + "  ·  " + style(toString(fail) + loc(" hata", " failed"), "red"), W);
+  screen_render(f);
+  sleep(1800);
+}
+
+func install() {
+  int total = countSelected();
+  if (total == 0) { return; }
+  append_file(LOGFILE, "=== Tulpar Tools install session ===\n");
+  json results = [];
+  int ok = 0;
+  int fail = 0;
+  int done = 0;
+  int i = 0;
+  while (i < length(apps)) {
+    if (sel[i]) {
+      str nm = toString(apps[i]["name"]);
+      str cmd = WINGET + " install -e --id " + toString(apps[i]["id"]) + " --silent --accept-package-agreements --accept-source-agreements";
+      int rc = runJob(cmd, loc("kurulum", "install"), nm, done, total, results);
+      done = done + 1;
+      if (rc == 0) {
+        push(results, "OK:" + nm);
+        append_file(LOGFILE, "OK   " + nm + "\n");
+        ok = ok + 1;
+        isInstalled[i] = true;   // artık kurulu → işaretlensin, seçim kalksın
+        sel[i] = false;
+      } else {
+        push(results, "FAIL:" + nm);
+        append_file(LOGFILE, "FAIL " + nm + " (rc=" + toString(rc) + ")\n");
+        fail = fail + 1;
+      }
+    }
+    i = i + 1;
+  }
+  jobSummary(loc("kurulum", "install"), ok, fail, results);
+}
+
+// --- Seçilen güncellemeleri uygula (install() ile aynı desen) ---
+func runUpgrades(json ids, json names, json selv) {
+  int total = 0;
+  int c0 = 0;
+  while (c0 < length(selv)) { if (selv[c0]) { total = total + 1; } c0 = c0 + 1; }
+  if (total == 0) { return; }
+  append_file(LOGFILE, "=== Tulpar Tools upgrade session ===\n");
+  json results = [];
+  int ok = 0;
+  int fail = 0;
+  int done = 0;
+  int i = 0;
+  while (i < length(ids)) {
+    if (selv[i]) {
+      str nm = toString(names[i]);
+      str cmd = WINGET + " upgrade -e --id " + toString(ids[i]) + " --silent --accept-package-agreements --accept-source-agreements";
+      int rc = runJob(cmd, loc("güncelleme", "upgrade"), nm, done, total, results);
+      done = done + 1;
+      if (rc == 0) {
+        push(results, "OK:" + nm);
+        append_file(LOGFILE, "UPG  OK   " + toString(ids[i]) + "\n");
+        ok = ok + 1;
+      } else {
+        push(results, "FAIL:" + nm);
+        append_file(LOGFILE, "UPG  FAIL " + toString(ids[i]) + " (rc=" + toString(rc) + ")\n");
+        fail = fail + 1;
+      }
+    }
+    i = i + 1;
+  }
+  jobSummary(loc("güncelleme", "upgrade"), ok, fail, results);
+}
+
+// --- Güncelleme alt-ekranı: winget upgrade tara + seç + topluca güncelle ---
+func updateMenu() {
+  // 1) Tara (winget upgrade → dosya → kolon-offset ayrıştırma)
+  busy(loc("Güncellemeler taranıyor...", "Scanning for upgrades..."));
+  sys_run(WINGET + " upgrade --accept-source-agreements --disable-interactivity > " + UPGFILE + " 2>&1");
+
+  json upId = [];
+  json upName = [];
+  json upVer = [];   // "cur → new"
+  json usel = [];
+  if (file_exists(UPGFILE)) {
+    str uout = replace(read_file(UPGFILE), "\r", "");
+    json ulines = split(uout, "\n");
+    int usep = -1;
+    int ua = 0;
+    while (ua < length(ulines)) {
+      if (usep < 0) {
+        if (contains(toString(ulines[ua]), "----")) { usep = ua; }
+      }
+      ua = ua + 1;
+    }
+    if (usep > 0) {
+      str uhdr = toString(ulines[usep - 1]);
+      json ucs = columnStarts(uhdr);
+      if (length(ucs) >= 4) {
+        int uIdS = toInt(ucs[1]);
+        int uVerS = toInt(ucs[2]);
+        int uAvailS = toInt(ucs[3]);
+        int uSrcS = length(uhdr);
+        if (length(ucs) >= 5) { uSrcS = toInt(ucs[4]); }
+        int upr = usep + 1;
+        while (upr < length(ulines)) {
+          str uln = toString(ulines[upr]);
+          if (length(uln) > uAvailS) {
+            str uid = firstToken(substring(uln, uIdS, uVerS));
+            if (contains(uid, ".")) {   // özet satırlarını (nokta yok) ele
+              str unm = trim(substring(uln, 0, uIdS));
+              str ucurv = trim(substring(uln, uVerS, uAvailS));
+              str unw = "";
+              if (length(uln) >= uSrcS) { unw = trim(substring(uln, uAvailS, uSrcS)); }
+              else { unw = trim(substring(uln, uAvailS, length(uln))); }
+              push(upId, uid);
+              push(upName, unm);
+              push(upVer, ucurv + " → " + unw);
+              push(usel, false);
+            }
+          }
+          upr = upr + 1;
+        }
+      }
+    }
+  }
+
+  // 2) Etkileşimli liste
+  int ucur = 0;
+  int uscr = 0;
+  str uloop = "yes";
+  while (uloop == "yes") {
+    int uW = term_width();
+    int uH = term_height();
+    if (uW < 30) { uW = 30; }
+    if (uH < 8)  { uH = 8; }
+    int ubodyH = uH - 4;
+    if (ubodyH < 3) { ubodyH = 3; }
+
+    int unU = length(upId);
+    if (ucur >= unU) { ucur = unU - 1; }
+    if (ucur < 0)    { ucur = 0; }
+    if (ucur < uscr) { uscr = ucur; }
+    if (ucur >= uscr + ubodyH) { uscr = ucur - ubodyH + 1; }
+    if (uscr < 0) { uscr = 0; }
+
+    int unSel = 0;
+    int usi = 0;
+    while (usi < unU) { if (usel[usi]) { unSel = unSel + 1; } usi = usi + 1; }
+
+    str uhead = " ⬆ " + loc("Güncellemeler", "Updates") + "   " + toString(unU) + loc(" güncellenebilir · ", " upgradable · ") + toString(unSel) + loc(" seçili", " selected");
+    str uf = fit_width(style(uhead, "bold white on-blue"), uW) + "\n";
+    uf = uf + fit_width("", uW) + "\n";
+
+    if (unU == 0) {
+      uf = uf + fit_width(style(loc("  ✓ Her şey güncel.", "  ✓ Everything is up to date."), "bold green"), uW) + "\n";
+      int ufill = 3;
+      while (ufill < uH - 2) { uf = uf + fit_width("", uW) + "\n"; ufill = ufill + 1; }
+    } else {
+      int ur = 0;
+      while (ur < ubodyH) {
+        int urr = uscr + ur;
+        str ucell = spaces(uW - 1);
+        if (urr < unU) {
+          str unm2 = toString(upName[urr]);
+          str uverStr = toString(upVer[urr]);
+          int unameW = uW - 6 - display_width(uverStr) - 2;
+          if (unameW < 8) { unameW = 8; }
+          bool useld = false;
+          if (usel[urr]) { useld = true; }
+          if (urr == ucur) {
+            str umk = "○";
+            if (useld) { umk = "◉"; }
+            str uinner = "▸ " + umk + "  " + fit_width(unm2, unameW) + "  " + uverStr;
+            ucell = style(fit_width(uinner, uW - 1), "invert");
+          } else {
+            str umark = style("○", "gray");
+            if (useld) { umark = style("◉", "green"); }
+            ucell = fit_width("  " + umark + "  " + fit_width(unm2, unameW) + "  " + style(uverStr, "gray"), uW - 1);
+          }
+        }
+        uf = uf + fit_width(" " + ucell, uW) + "\n";
+        ur = ur + 1;
+      }
+    }
+
+    uf = uf + fit_width(style(repeat("─", uW), "gray"), uW) + "\n";
+    str uhelp = "";
+    if (unU == 0) {
+      uhelp = keyHint("esc", loc("geri", "back"));
+    } else {
+      uhelp = keyHint("↑↓", loc("gez", "move")) + keyHint("␣", loc("seç", "select")) + keyHint("a", loc("tümü", "all")) + keyHint("n", loc("hiç", "none")) + keyHint("⏎", loc("güncelle", "upgrade")) + keyHint("esc", loc("geri", "back"));
+    }
+    uf = uf + fit_width(" " + uhelp, uW);
+    screen_render(uf);
+
+    str uk = read_key();
+    if (uk == "esc" || uk == "q") {
+      uloop = "no";
+    } else if (uk == "up") {
+      if (ucur > 0) { ucur = ucur - 1; }
+    } else if (uk == "down") {
+      if (ucur < unU - 1) { ucur = ucur + 1; }
+    } else if (uk == "space") {
+      if (unU > 0) {
+        if (usel[ucur]) { usel[ucur] = false; } else { usel[ucur] = true; }
+      }
+    } else if (uk == "a" || uk == "t") {
+      int uq = 0;
+      while (uq < unU) { usel[uq] = true; uq = uq + 1; }
+    } else if (uk == "n") {
+      int uq2 = 0;
+      while (uq2 < unU) { usel[uq2] = false; uq2 = uq2 + 1; }
+    } else if (uk == "enter" || uk == "k") {
+      if (unSel > 0) {
+        runUpgrades(upId, upName, usel);
+        uloop = "no";
+      }
+    }
+  }
+}
+
+// --- Kaldırma: seçili kurulu uygulamaları topluca kaldır (winget uninstall) ---
+func runUninstalls(json ids, json names, json selv) {
+  int total = 0;
+  int c0 = 0;
+  while (c0 < length(selv)) { if (selv[c0]) { total = total + 1; } c0 = c0 + 1; }
+  if (total == 0) { return; }
+  append_file(LOGFILE, "=== Tulpar Tools uninstall session ===\n");
+  json results = [];
+  int ok = 0;
+  int fail = 0;
+  int done = 0;
+  int i = 0;
+  while (i < length(ids)) {
+    if (selv[i]) {
+      str nm = toString(names[i]);
+      str cmd = WINGET + " uninstall -e --id " + toString(ids[i]) + " --silent --accept-source-agreements";
+      int rc = runJob(cmd, loc("kaldırma", "uninstall"), nm, done, total, results);
+      done = done + 1;
+      if (rc == 0) {
+        push(results, "OK:" + nm);
+        append_file(LOGFILE, "DEL  OK   " + toString(ids[i]) + "\n");
+        ok = ok + 1;
+      } else {
+        push(results, "FAIL:" + nm);
+        append_file(LOGFILE, "DEL  FAIL " + toString(ids[i]) + " (rc=" + toString(rc) + ")\n");
+        fail = fail + 1;
+      }
+    }
+    i = i + 1;
+  }
+  jobSummary(loc("kaldırma", "uninstall"), ok, fail, results);
+}
+
+// --- Kurulu sekmesi: winget list tara → seç → topluca kaldır ('i' tuşu) ---
+func installedMenu() {
+  busy(loc("Kurulu uygulamalar taranıyor...", "Scanning installed apps..."));
+  sys_run(WINGET + " list --accept-source-agreements --disable-interactivity > " + LISTFILE + " 2>&1");
+
+  json liId = [];
+  json liName = [];
+  json liVer = [];
+  json lsel = [];
+  if (file_exists(LISTFILE)) {
+    str lout = replace(read_file(LISTFILE), "\r", "");
+    json llines = split(lout, "\n");
+    int lsep = -1;
+    int la = 0;
+    while (la < length(llines)) {
+      if (lsep < 0) {
+        if (contains(toString(llines[la]), "----")) { lsep = la; }
+      }
+      la = la + 1;
+    }
+    if (lsep > 0) {
+      str lhdr = toString(llines[lsep - 1]);
+      json lcs = columnStarts(lhdr);
+      if (length(lcs) >= 3) {
+        int lIdS = toInt(lcs[1]);
+        int lVerS = toInt(lcs[2]);
+        int lVerE = length(lhdr);
+        if (length(lcs) >= 4) { lVerE = toInt(lcs[3]); }
+        int lpr = lsep + 1;
+        while (lpr < length(llines)) {
+          str lln = toString(llines[lpr]);
+          if (length(lln) > lVerS) {
+            str lid = firstToken(substring(lln, lIdS, lVerS));
+            if (contains(lid, ".")) {   // özet/geçersiz satırları ele (nokta yok)
+              str lnm = trim(substring(lln, 0, lIdS));
+              str lvr = "";
+              if (length(lln) >= lVerE) { lvr = firstToken(substring(lln, lVerS, lVerE)); }
+              else { lvr = firstToken(substring(lln, lVerS, length(lln))); }
+              push(liId, lid);
+              push(liName, lnm);
+              push(liVer, lvr);
+              push(lsel, false);   // kaldırma tehlikeli → varsayılan seçili DEĞİL
+            }
+          }
+          lpr = lpr + 1;
+        }
+      }
+    }
+  }
+
+  int lcur = 0;
+  int lscr = 0;
+  str lloop = "yes";
+  while (lloop == "yes") {
+    int lW = term_width();
+    int lH = term_height();
+    if (lW < 30) { lW = 30; }
+    if (lH < 8)  { lH = 8; }
+    int lbodyH = lH - 4;
+    if (lbodyH < 3) { lbodyH = 3; }
+
+    int lnL = length(liId);
+    if (lcur >= lnL) { lcur = lnL - 1; }
+    if (lcur < 0)    { lcur = 0; }
+    if (lcur < lscr) { lscr = lcur; }
+    if (lcur >= lscr + lbodyH) { lscr = lcur - lbodyH + 1; }
+    if (lscr < 0) { lscr = 0; }
+
+    int lnSel = 0;
+    int lsi = 0;
+    while (lsi < lnL) { if (lsel[lsi]) { lnSel = lnSel + 1; } lsi = lsi + 1; }
+
+    str lhead = " 🗑 " + loc("Kurulu", "Installed") + "   " + toString(lnL) + loc(" uygulama · ", " apps · ") + toString(lnSel) + loc(" kaldırılacak", " to remove");
+    str lf = fit_width(style(lhead, "bold white on-blue"), lW) + "\n";
+    lf = lf + fit_width("", lW) + "\n";
+
+    if (lnL == 0) {
+      lf = lf + fit_width(style(loc("  Kurulu uygulama bulunamadı.", "  No installed apps found."), "gray"), lW) + "\n";
+      int lfill = 3;
+      while (lfill < lH - 2) { lf = lf + fit_width("", lW) + "\n"; lfill = lfill + 1; }
+    } else {
+      int lr = 0;
+      while (lr < lbodyH) {
+        int lrr = lscr + lr;
+        str lcell = spaces(lW - 1);
+        if (lrr < lnL) {
+          str lnm2 = toString(liName[lrr]);
+          str lverStr = toString(liVer[lrr]);
+          int lnameW = lW - 6 - display_width(lverStr) - 2;
+          if (lnameW < 8) { lnameW = 8; }
+          bool lseld = false;
+          if (lsel[lrr]) { lseld = true; }
+          if (lrr == lcur) {
+            str lmk = "○";
+            if (lseld) { lmk = "◉"; }
+            str linner = "▸ " + lmk + "  " + fit_width(lnm2, lnameW) + "  " + lverStr;
+            lcell = style(fit_width(linner, lW - 1), "invert");
+          } else {
+            str lmark = style("○", "gray");
+            if (lseld) { lmark = style("◉", "red"); }
+            lcell = fit_width("  " + lmark + "  " + fit_width(lnm2, lnameW) + "  " + style(lverStr, "gray"), lW - 1);
+          }
+        }
+        lf = lf + fit_width(" " + lcell, lW) + "\n";
+        lr = lr + 1;
+      }
+    }
+
+    lf = lf + fit_width(style(repeat("─", lW), "gray"), lW) + "\n";
+    str lhelp = "";
+    if (lnL == 0) {
+      lhelp = keyHint("esc", loc("geri", "back"));
+    } else {
+      lhelp = keyHint("↑↓", loc("gez", "move")) + keyHint("␣", loc("seç", "select")) + keyHint("a", loc("tümü", "all")) + keyHint("n", loc("hiç", "none")) + keyHint("⏎", loc("kaldır", "remove")) + keyHint("esc", loc("geri", "back"));
+    }
+    lf = lf + fit_width(" " + lhelp, lW);
+    screen_render(lf);
+
+    str lk = read_key();
+    if (lk == "esc" || lk == "q") {
+      lloop = "no";
+    } else if (lk == "up") {
+      if (lcur > 0) { lcur = lcur - 1; }
+    } else if (lk == "down") {
+      if (lcur < lnL - 1) { lcur = lcur + 1; }
+    } else if (lk == "space") {
+      if (lnL > 0) {
+        if (lsel[lcur]) { lsel[lcur] = false; } else { lsel[lcur] = true; }
+      }
+    } else if (lk == "a" || lk == "t") {
+      int lq = 0;
+      while (lq < lnL) { lsel[lq] = true; lq = lq + 1; }
+    } else if (lk == "n") {
+      int lq2 = 0;
+      while (lq2 < lnL) { lsel[lq2] = false; lq2 = lq2 + 1; }
+    } else if (lk == "enter" || lk == "k") {
+      if (lnSel > 0) {
+        runUninstalls(liId, liName, lsel);
+        lloop = "no";
+      }
+    }
+  }
+}
+
+// ---------------- Ana döngü ----------------
+str running = "yes";
+if (length(apps) == 0) {
+  print(style(loc("apps.json bulunamadı veya boş.", "apps.json not found or empty."), "red"));
+  running = "no";
+}
+
+if (running == "yes") { screen_open(); }
+
+while (running == "yes") {
+  draw();
+  str k = read_key();
+
+  if (editing) {
+    if (k == "esc") {
+      query = ""; editing = false; cursor = 0; scroll = 0;
+    } else if (k == "enter") {
+      json vv = computeView();
+      if (length(vv) == 0) {
+        if (query != "") {
+          busy(loc("winget deposunda aranıyor: ", "searching winget: ") + query + " ...");
+          wingetSearch(query);
+        }
+      }
+      editing = false; cursor = 0; scroll = 0;
+    } else if (k == "up") {
+      if (cursor > 0) { cursor = cursor - 1; }
+    } else if (k == "down") {
+      cursor = cursor + 1;
+    } else if (k == "backspace") {
+      if (length(query) > 0) { query = delLastCP(query); }
+      cursor = 0; scroll = 0;
+    } else if (k == "space") {
+      query = query + " "; cursor = 0;
+    } else if (k == "left" || k == "right" || k == "tab") {
+      // yok say
+    } else {
+      query = query + k; cursor = 0; scroll = 0;
+    }
+  } else {
+    if (k == "q") {
+      running = "no";
+    } else if (k == "esc") {
+      if (wmode) {
+        wmode = false; query = ""; cursor = 0; scroll = 0;
+      } else if (query != "") {
+        query = ""; cursor = 0; scroll = 0;
+      } else {
+        running = "no";
+      }
+    } else if (k == "/") {
+      editing = true; wmode = false; query = ""; cursor = 0; scroll = 0;
+    } else if (k == "up") {
+      if (cursor > 0) { cursor = cursor - 1; }
+    } else if (k == "down") {
+      cursor = cursor + 1;
+    } else if (k == "space") {
+      json v = computeView();
+      if (length(v) > 0) {
+        int ai = toInt(v[cursor]);
+        if (isInstalled[ai]) {
+          // kurulu: seçilemez
+        } else {
+          if (sel[ai]) { sel[ai] = false; } else { sel[ai] = true; }
+        }
+      }
+    } else if (k == "enter" || k == "k") {
+      install();
+    } else if (k == "a" || k == "t") {
+      selectAllView(true);
+    } else if (k == "n") {
+      selectAllView(false);
+    } else if (k == "p") {
+      presetMenu();
+    } else if (k == "u") {
+      updateMenu();
+    } else if (k == "i") {
+      installedMenu();
+    } else if (k == "d") {
+      json dview = computeView();
+      if (length(dview) > 0) {
+        int dai = toInt(dview[cursor]);
+        busy(loc("Detay çekiliyor: ", "Fetching details: ") + toString(apps[dai]["name"]) + " ...");
+        fetchShow(toString(apps[dai]["id"]));
+      }
+    }
+  }
+}
+
+screen_close();
+print(style(loc("Görüşürüz! ⚡", "See you! ⚡"), "bold cyan"));
