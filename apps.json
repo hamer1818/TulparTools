@@ -42,6 +42,7 @@
     { "name": "OneDrive",             "id": "Microsoft.OneDrive",             "cat": "Araç",        "pub": "Microsoft",       "desc": "Microsoft bulut depolama ve senkronizasyon.", "desc_en": "Microsoft cloud storage and sync." },
     { "name": "HWMonitor",            "id": "CPUID.HWMonitor",                "cat": "Araç",        "pub": "CPUID",           "desc": "Donanım sıcaklık ve voltaj izleyici.", "desc_en": "Hardware temperature and voltage monitor." },
     { "name": "RivaTuner (RTSS)",     "id": "Guru3D.RTSS",                    "cat": "Araç",        "pub": "Guru3D",          "desc": "Oyun içi FPS ve donanım overlay'i.", "desc_en": "In-game FPS and hardware overlay." },
+    { "name": "Klakk",                "id": "Klakk.Klakk",                    "cat": "Araç",        "pub": "Klakk",           "desc": "Yazarken tuş sesi çalar. 3 gün deneme, sonra ücretli.", "desc_en": "Plays keyboard sounds as you type. 3-day trial, then paid." },
     { "name": "AudioRelay",           "id": "AsaphaHalifa.AudioRelay",        "cat": "Araç",        "pub": "Asapha Halifa",   "desc": "Telefonu hoparlör/mikrofon yapan araç.", "desc_en": "Turns your phone into a speaker/mic." }
   ],
   "presets": [
